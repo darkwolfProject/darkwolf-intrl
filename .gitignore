@@ -1,0 +1,5 @@
+.env
+laporan_intel_*
+arsip_laporan/
+hasil_bongkar_*
+__pycache__/
