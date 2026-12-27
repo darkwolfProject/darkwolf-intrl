@@ -46,7 +46,7 @@
 ```bash
 pkg update && pkg install python openjdk-17 apktool git -y
 pip install aiohttp rich python-dotenv python-whois
-git clone https://github.com
+git clone https://github.com/darkwolfProject/darkwolf-intrl.git
 cd darkwolf-intrl
 ```
 
