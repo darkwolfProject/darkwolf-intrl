@@ -35,7 +35,7 @@ async def cek_shodan(session, ip):
         return {"info": "SHODAN_API_KEY tidak diatur di .env"}
     url = "https://api.shodan." + f"io/shodan/host/{ip}?key={SHODAN_API_KEY}"
     try:
-        async with session.get(url, timeout=12) as resp:
+        async with session.get(url, timeout=20) as resp:
             if resp.status == 200:
                 data = await resp.json()
                 return {
@@ -181,7 +181,7 @@ async def cek_virustotal_hash(session, file_hash):
     url = "https://www.virustotal." + f"com/api/v3/files/{file_hash}"
     headers = {"x-apikey": VT_API_KEY}
     try:
-        async with session.get(url, headers=headers, timeout=12) as resp:
+        async with session.get(url, headers=headers, timeout=20) as resp:
             if resp.status == 200:
                 data = await resp.json()
                 return data["data"]["attributes"]["last_analysis_stats"]
@@ -192,22 +192,40 @@ async def cek_virustotal_hash(session, file_hash):
         return {"error": str(e)}
 
 async def analisis_url_mencurigakan(session, target_url):
+    from urllib.parse import urlparse
     if not target_url.startswith(("http://", "https://")):
         target_url = "https://" + target_url
-    hasil = {"url_awal": target_url, "rantai_redirect": [], "indikator_risiko": []}
+    hasil = {"url_awal": target_url, "rantai_redirect": [], "indikator_risiko": [], "info_domain_akhir": {}}
+    hdr_mobile = {"User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-A366B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"}
     try:
-        async with session.get(target_url, allow_redirects=True, timeout=12) as resp:
+        async with session.get(target_url, headers=hdr_mobile, allow_redirects=True, timeout=20) as resp:
             hasil["rantai_redirect"] = [str(r.url) for r in resp.history] + [str(resp.url)]
+            hasil["url_tujuan_akhir"] = str(resp.url)
             hasil["status_akhir"] = resp.status
             html_text = await resp.text(errors="ignore")
-            if "api.telegram.org/bot" in html_text:
-                hasil["indikator_risiko"].append("Ditemukan endpoint Bot Telegram di kode sumber!")
-            if re.search(r'type=["\']password["\']', html_text, re.IGNORECASE):
-                hasil["indikator_risiko"].append("Halaman meminta input kata sandi (form login/phishing).")
+            tl = html_text.lower()
+            if "api.telegram.org/bot" in tl or "sendmessage" in tl:
+                hasil["indikator_risiko"].append("[KRITIS] Ditemukan endpoint Bot Telegram / pengiriman data di kode sumber!")
+            if "https://discord.com" in tl or "https://discordapp.com" in tl:
+                hasil["indikator_risiko"].append("[KRITIS] Ditemukan Discord Webhook Logger (Jalur exfiltrasi data phishing) di kode sumber!")
+            if re.search(r"type=[\x27\"]password[\x27\"]", tl):
+                hasil["indikator_risiko"].append("[WASPADA] Halaman meminta input kata sandi (form login/phishing).")
+            if re.search(r"type=[\x27\"](tel|number)[\x27\"]", tl) and any(k in tl for k in ["kuota", "gratis", "saldo", "dana", "otp", "hadiah", "klaim"]):
+                hasil["indikator_risiko"].append("[KRITIS] Terindikasi Phishing Iming-iming (Form Nomor HP / OTP + Kata Kunci Hadiah/Kuota)!")
+            if "eval(atob(" in tl or "fromcharcode" in tl:
+                hasil["indikator_risiko"].append("[WASPADA] Ditemukan skrip JavaScript tersamar (obfuscated).")
             if len(hasil["rantai_redirect"]) > 2:
-                hasil["indikator_risiko"].append(f"Terdeteksi pengalihan berantai ({len(hasil['rantai_redirect'])} lompatan).")
+                hasil["indikator_risiko"].append(f"[INFO] Pengalihan berantai ({len(hasil['rantai_redirect'])} lompatan).")
+            domain_akhir = urlparse(str(resp.url)).netloc.split(":")[0]
+            if domain_akhir:
+                w_info = cek_whois_domain(domain_akhir)
+                hasil["info_domain_akhir"] = w_info
+                if w_info.get("umur_domain_hari") is not None and w_info["umur_domain_hari"] < 30:
+                    hasil["indikator_risiko"].insert(0, f"[KRITIS] Domain sangat baru berumur {w_info['umur_domain_hari']} hari (Ciri khas situs scam/phishing)!")
+                if any(domain_akhir.endswith(tld) for tld in [".buzz", ".xyz", ".top", ".site", ".click", ".online", ".shop"]):
+                    hasil["indikator_risiko"].append(f"[WASPADA] Menggunakan ekstensi domain berisiko tinggi ({domain_akhir}).")
     except Exception as e:
-        hasil["error"] = str(e)
+        hasil["error"] = f"{type(e).__name__}: {e}"
     return hasil
 
 def analisis_statis_file(file_path):
@@ -264,10 +282,14 @@ def analisis_statis_file(file_path):
                     laporan_file["izin_berbahaya_manifest"].append(iz)
 
         total_f = 0
+        sdk_abaikan = ("androidx/", "android/support/", "com/google/", "kotlin/", "kotlinx/", "java/", "javax/", "org/apache/", "com/unity3d/", "com/facebook/")
         for root_dir, _, files in os.walk(folder_ekstrak):
             for fname in files:
                 total_f += 1
                 fpath = os.path.join(root_dir, fname)
+                rel_cek = os.path.relpath(fpath, folder_ekstrak).replace("\\", "/")
+                if any(f"/{s}" in f"/{rel_cek}" for s in sdk_abaikan):
+                    continue
                 if fname.endswith((".smali", ".xml", ".json", ".js", ".html", ".txt", ".properties", ".dex")):
                     try:
                         konten = open(fpath, "r", encoding="utf-8", errors="ignore").read()
@@ -304,113 +326,11 @@ def analisis_statis_file(file_path):
     return laporan_file
 
 # 4. GENERATOR LAPORAN + AUTO-COPY KE DOWNLOAD HP
-def ekspor_laporan(data_hasil, mode_laporan="ringkas"):
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    nama_base = f"laporan_intel_{mode_laporan}_{timestamp}"
-    if mode_laporan == "ringkas":
-        data_final = {"waktu_analisis": timestamp, "mode": "RINGKAS", "ringkasan_temuan": {}}
-        kunci_penting = ["query", "country", "isp", "ports", "vulns", "umur_domain_hari", "peringatan_umur", "total_ditemukan", "akun_ditemukan", "url_awal", "indikator_risiko", "nama_file", "sha256", "package_name", "indikator_mencurigakan", "izin_berbahaya_apk", "malicious", "suspicious"]
-        for k, v in data_hasil.items():
-            if isinstance(v, dict):
-                data_final["ringkasan_temuan"][k] = {key: val for key, val in v.items() if key in kunci_penting}
-            else:
-                data_final["ringkasan_temuan"][k] = v
-    else:
-        data_final = {"waktu_analisis": timestamp, "mode": "PANJANG (Full Forensic)", "data_lengkap": data_hasil}
-
-    file_json = f"{nama_base}.json"
-    with open(file_json, "w", encoding="utf-8") as fj:
-        json.dump(data_final, fj, indent=4, ensure_ascii=False)
-
-    file_html = f"{nama_base}.html"
-    json_str = json.dumps(data_final, indent=4, ensure_ascii=False)
-    html_template = f"""<!DOCTYPE html><html lang="id"><head><meta charset="UTF-8"><title>DARKWOLF INTEL ({mode_laporan.upper()})</title>
-<style>body{{background:#0d1117;color:#c9d1d9;font-family:monospace;padding:20px}}.header{{border-bottom:2px solid #58a6ff;padding-bottom:10px;margin-bottom:20px}}h1{{color:#58a6ff;margin:0}}.badge{{background:#238636;color:#fff;padding:3px 8px;border-radius:4px;font-size:12px}}pre{{background:#161b22;padding:15px;border-radius:8px;border:1px solid #30363d;overflow-x:auto;color:#7ee787}}</style>
-</head><body><div class="header"><h1>DARKWOLF INTEL REPORT <span class="badge">{mode_laporan.upper()}</span></h1><p>Waktu: {timestamp}</p></div><pre>{json_str}</pre></body></html>"""
-    with open(file_html, "w", encoding="utf-8") as fh:
-        fh.write(html_template)
-
-    # Otomatis salin HTML ke folder Download Android
-    status_copy = ""
-    folder_dl = "/sdcard/Download"
-    if os.path.exists(folder_dl):
-        try:
-            shutil.copy(file_html, os.path.join(folder_dl, file_html))
-            status_copy = f"\n• Auto-Copy Android: [bold yellow]/sdcard/Download/{file_html}[/bold yellow]"
-        except Exception as e:
-            status_copy = f"\n• Auto-Copy gagal (jalankan termux-setup-storage): {e}"
-
-    console.print(Panel(f"[bold green]Laporan berhasil diekspor![/bold green]\n• JSON: [cyan]{file_json}[/cyan]\n• HTML: [cyan]{file_html}[/cyan]{status_copy}"))
-
-
-# ==========================================
-# 6. MODUL AUDIT SECURITY HEADERS & DATA BREACH (v3.0)
-# ==========================================
-async def audit_keamanan_web_pasif(session, target_url):
-    if not target_url.startswith(("http://", "https://")):
-        target_url = "https://" + target_url
-    hasil = {"url": target_url, "security_headers": {}, "header_hilang": [], "security_txt": "Tidak ditemukan"}
-    wajib = ["Strict-Transport-Security", "Content-Security-Policy", "X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy"]
-    try:
-        async with session.get(target_url, timeout=12) as resp:
-            hdrs = resp.headers
-            hasil["server_banner"] = hdrs.get("Server", "Disembunyikan (Bagus)")
-            hasil["powered_by"] = hdrs.get("X-Powered-By", "Disembunyikan (Bagus)")
-            for h in wajib:
-                if h in hdrs:
-                    hasil["security_headers"][h] = hdrs[h][:80]
-                else:
-                    hasil["header_hilang"].append(f"[INFO - Out of Scope Bug Bounty] {h}")
-            hasil["catatan_klasifikasi"] = "Temuan missing headers bersifat Informational / Best Practice (umumnya Out-of-Scope pada program VDP/Bug Bounty tanpa bukti dampak eksploitasi)."
-        # Cek /.well-known/security.txt secara pasif
-        base_domain = "/".join(target_url.split("/")[:3])
-        async with session.get(f"{base_domain}/.well-known/security.txt", timeout=8) as r_sec:
-            if r_sec.status == 200:
-                teks_sec = await r_sec.text(errors="ignore")
-                if "Contact:" in teks_sec:
-                    hasil["security_txt"] = teks_sec[:300].strip()
-    except Exception as e:
-        hasil["error"] = str(e)
-    return hasil
-
-async def cek_breach_email_hibp(session, email):
-    hibp_key = os.getenv("HIBP_API_KEY", "").strip()
-    hasil = {"email": email, "status_breach": []}
-    if hibp_key:
-        url = f"https://haveibeenpwned.com/api/v3/breachedaccount/{email}?truncateResponse=false"
-        headers = {"hibp-api-key": hibp_key, "user-agent": "DarkwolfIntel-OSINT"}
-        try:
-            async with session.get(url, headers=headers, timeout=12) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    hasil["total_insiden"] = len(data)
-                    hasil["status_breach"] = [{"situs": b["Name"], "tanggal": b["BreachDate"], "data_bocor": b["DataClasses"]} for b in data]
-                elif resp.status == 404:
-                    hasil["info"] = "Aman! Email tidak ditemukan di database HIBP."
-                else:
-                    hasil["error"] = f"Status HTTP {resp.status}"
-        except Exception as e:
-            hasil["error"] = str(e)
-    else:
-        # Fallback: cek format & reputasi domain email via XposedOrNot API (Gratis tanpa key)
-        url_free = f"https://api.xposedornot.com/v1/check-email/{email}"
-        try:
-            async with session.get(url_free, timeout=12) as resp:
-                if resp.status == 200:
-                    data = await resp.json()
-                    hasil["sumber"] = "XposedOrNot Public API"
-                    hasil["status_breach"] = data.get("breaches", data)
-                elif resp.status == 404:
-                    hasil["info"] = "Aman! Email tidak tercatat dalam kebocoran publik XposedOrNot."
-                else:
-                    hasil["info"] = f"Respons API: {resp.status} (Tambahkan HIBP_API_KEY di .env untuk hasil maksimal)"
-        except Exception as e:
-            hasil["error"] = str(e)
-    return hasil
+from report_engine import ekspor_laporan
 
 # 5. MENU UTAMA
 async def main():
-    console.print(Panel.fit("[bold cyan]DARKWOLF INTEL-OSINT v3.0[/bold cyan]\n[dim]GeoIP • Shodan • WHOIS • Subdomain • Username • Audit URL • APK/ZIP[/dim]"))
+    console.print(Panel.fit("[bold cyan]DARKWOLF INTEL-OSINT v4.0[/bold cyan]\n[dim]GeoIP • Shodan • WHOIS • Subdomain • Username • Audit URL • APK/ZIP[/dim]"))
     console.print("1. Intelijen Domain / IP (GeoIP + Shodan + WHOIS Umur Domain + Subdomain crt.sh)")
     console.print("2. Pelacak Jejak Username (GitHub, Reddit, GitLab, Pastebin, Linktree, Telegram)")
     console.print("3. Audit Link Mencurigakan (Redirect & Deteksi Phishing/Bot)")
@@ -418,8 +338,8 @@ async def main():
     console.print("5. Audit Keamanan Web Pasif (Security Headers) & Cek Data Breach Email/USN")
 
     pilihan = input("\nPilih modul (1/2/3/4/5): ").strip()
-    mode_lap = input("Format laporan (1 = Ringkas, 2 = Panjang/Full) [default: 1]: ").strip()
-    mode_laporan = "panjang" if mode_lap == "2" else "ringkas"
+    mode_lap = input("Format laporan (1 = Ringkas, 2 = Panjang, 3 = Lengkap Seluruhnya) [default: 3]: ").strip()
+    mode_laporan = "ringkas" if mode_lap == "1" else ("panjang" if mode_lap == "2" else "lengkap_full")
     hasil_investigasi = {}
 
     async with aiohttp.ClientSession(headers={"User-Agent": "Mozilla/5.0 (Linux; Android) DarkwolfIntel/2.0"}) as session:
