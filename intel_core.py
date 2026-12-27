@@ -197,6 +197,14 @@ async def analisis_url_mencurigakan(session, target_url):
         target_url = "https://" + target_url
     hasil = {"url_awal": target_url, "rantai_redirect": [], "indikator_risiko": [], "info_domain_akhir": {}}
     hdr_mobile = {"User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-A366B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"}
+    domain_awal = urlparse(target_url).netloc.split(":")[0].lower()
+
+    # Cek Typosquatting (Domain tiruan merek populer seperti roblox.com.ge)
+    merek_target = {"roblox": "roblox.com", "dana": "dana.id", "instagram": "instagram.com", "tiktok": "tiktok.com", "discord": "discord.com", "steamcommunity": "steamcommunity.com"}
+    for merek, resmi in merek_target.items():
+        if merek in domain_awal and not (domain_awal == resmi or domain_awal.endswith("." + resmi)):
+            hasil["indikator_risiko"].append(f"[KRITIS] Domain Tiruan / Typosquatting Terdeteksi ({domain_awal} meniru {resmi})!")
+
     try:
         async with session.get(target_url, headers=hdr_mobile, allow_redirects=True, timeout=20) as resp:
             hasil["rantai_redirect"] = [str(r.url) for r in resp.history] + [str(resp.url)]
@@ -216,16 +224,19 @@ async def analisis_url_mencurigakan(session, target_url):
                 hasil["indikator_risiko"].append("[WASPADA] Ditemukan skrip JavaScript tersamar (obfuscated).")
             if len(hasil["rantai_redirect"]) > 2:
                 hasil["indikator_risiko"].append(f"[INFO] Pengalihan berantai ({len(hasil['rantai_redirect'])} lompatan).")
-            domain_akhir = urlparse(str(resp.url)).netloc.split(":")[0]
-            if domain_akhir:
-                w_info = cek_whois_domain(domain_akhir)
-                hasil["info_domain_akhir"] = w_info
-                if w_info.get("umur_domain_hari") is not None and w_info["umur_domain_hari"] < 30:
-                    hasil["indikator_risiko"].insert(0, f"[KRITIS] Domain sangat baru berumur {w_info['umur_domain_hari']} hari (Ciri khas situs scam/phishing)!")
-                if any(domain_akhir.endswith(tld) for tld in [".buzz", ".xyz", ".top", ".site", ".click", ".online", ".shop"]):
-                    hasil["indikator_risiko"].append(f"[WASPADA] Menggunakan ekstensi domain berisiko tinggi ({domain_akhir}).")
+            domain_cek = urlparse(str(resp.url)).netloc.split(":")[0]
     except Exception as e:
-        hasil["error"] = f"{type(e).__name__}: {e}"
+        hasil["error"] = f"{type(e).__name__}: Server tidak merespons / sudah diblokir ({e})"
+        hasil["indikator_risiko"].append("[INFO] Server target tidak dapat dijangkau (kemungkinan sudah di-takedown atau diblokir DNS).")
+        domain_cek = domain_awal
+
+    if domain_cek:
+        w_info = cek_whois_domain(domain_cek)
+        hasil["info_domain_akhir"] = w_info
+        if w_info.get("umur_domain_hari") is not None and w_info["umur_domain_hari"] < 30:
+            hasil["indikator_risiko"].insert(0, f"[KRITIS] Domain sangat baru berumur {w_info['umur_domain_hari']} hari (Ciri khas situs scam/phishing)!")
+        if any(domain_cek.endswith(tld) for tld in [".buzz", ".xyz", ".top", ".site", ".click", ".online", ".shop", ".ge", ".tk", ".ml"]):
+            hasil["indikator_risiko"].append(f"[WASPADA] Menggunakan ekstensi domain berisiko tinggi ({domain_cek}).")
     return hasil
 
 def analisis_statis_file(file_path):

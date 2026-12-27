@@ -17,7 +17,7 @@ def klasifikasi_ancaman(data_hasil):
         kategori.append("SPYWARE / PENCURI DATA (Exfiltrasi Kredensial, SMS, atau Kontak via Bot/C2)")
         tingkat = "KRITIS / BERBAHAYA"
         warna = "#da3633"
-    if any(k in teks_dump for k in ["form login/phishing", "iming-iming", "domain sangat baru", "ekstensi domain berisiko"]):
+    if any(k in teks_dump for k in ["form login/phishing", "iming-iming", "domain sangat baru", "ekstensi domain berisiko", "typosquatting", "domain tiruan"]):
         kategori.append("PHISHING / SCAM HARVESTER (Pencuri Akun, OTP, atau Data Finansial)")
         tingkat = "KRITIS / BERBAHAYA"
         warna = "#da3633"
@@ -36,7 +36,12 @@ def klasifikasi_ancaman(data_hasil):
         warna = "#da3633"
 
     if not kategori:
-        kategori.append("BERSIH (Tidak ditemukan tanda tangan Malware, Adware, Spyware, maupun Phishing)")
+        if "timeouterror" in teks_dump or "tidak dapat dijangkau" in teks_dump:
+            tingkat = "TIDAK TERVERIFIKASI (SERVER MATI / DIBLOKIR)"
+            warna = "#d29922"
+            kategori.append("Server target tidak merespons (kemungkinan situs sudah di-takedown atau diblokir operator)")
+        else:
+            kategori.append("BERSIH (Tidak ditemukan tanda tangan Malware, Adware, Spyware, maupun Phishing)")
     return tingkat, warna, kategori
 
 def ekspor_laporan(data_hasil, mode_laporan="lengkap_full"):
