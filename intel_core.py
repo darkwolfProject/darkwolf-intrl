@@ -198,12 +198,14 @@ async def analisis_url_mencurigakan(session, target_url):
     hasil = {"url_awal": target_url, "rantai_redirect": [], "indikator_risiko": [], "info_domain_akhir": {}}
     hdr_mobile = {"User-Agent": "Mozilla/5.0 (Linux; Android 13; SM-A366B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"}
     domain_awal = urlparse(target_url).netloc.split(":")[0].lower()
+    merek_terdeteksi = "Unknown / General Phishing"
 
-    # Cek Typosquatting (Domain tiruan merek populer seperti roblox.com.ge)
-    merek_target = {"roblox": "roblox.com", "dana": "dana.id", "instagram": "instagram.com", "tiktok": "tiktok.com", "discord": "discord.com", "steamcommunity": "steamcommunity.com"}
+    merek_target = {"roblox": "Roblox (roblox.com)", "dana": "DANA Indonesia (dana.id)", "instagram": "Instagram (instagram.com)", "tiktok": "TikTok (tiktok.com)", "discord": "Discord (discord.com)", "steamcommunity": "Steam (steamcommunity.com)"}
     for merek, resmi in merek_target.items():
-        if merek in domain_awal and not (domain_awal == resmi or domain_awal.endswith("." + resmi)):
-            hasil["indikator_risiko"].append(f"[KRITIS] Domain Tiruan / Typosquatting Terdeteksi ({domain_awal} meniru {resmi})!")
+        domain_resmi = resmi.split("(")[1].replace(")", "")
+        if merek in domain_awal and not (domain_awal == domain_resmi or domain_awal.endswith("." + domain_resmi)):
+            merek_terdeteksi = resmi
+            hasil["indikator_risiko"].append(f"[KRITIS] Domain Tiruan / Typosquatting Terdeteksi ({domain_awal} meniru {domain_resmi})!")
 
     try:
         async with session.get(target_url, headers=hdr_mobile, allow_redirects=True, timeout=20) as resp:
@@ -224,7 +226,7 @@ async def analisis_url_mencurigakan(session, target_url):
                 hasil["indikator_risiko"].append("[WASPADA] Ditemukan skrip JavaScript tersamar (obfuscated).")
             if len(hasil["rantai_redirect"]) > 2:
                 hasil["indikator_risiko"].append(f"[INFO] Pengalihan berantai ({len(hasil['rantai_redirect'])} lompatan).")
-            domain_cek = urlparse(str(resp.url)).netloc.split(":")[0]
+            domain_cek = urlparse(str(resp.url)).netloc.split(":")[0].lower()
     except Exception as e:
         hasil["error"] = f"{type(e).__name__}: Server tidak merespons / sudah diblokir ({e})"
         hasil["indikator_risiko"].append("[INFO] Server target tidak dapat dijangkau (kemungkinan sudah di-takedown atau diblokir DNS).")
@@ -237,6 +239,43 @@ async def analisis_url_mencurigakan(session, target_url):
             hasil["indikator_risiko"].insert(0, f"[KRITIS] Domain sangat baru berumur {w_info['umur_domain_hari']} hari (Ciri khas situs scam/phishing)!")
         if any(domain_cek.endswith(tld) for tld in [".buzz", ".xyz", ".top", ".site", ".click", ".online", ".shop", ".ge", ".tk", ".ml"]):
             hasil["indikator_risiko"].append(f"[WASPADA] Menggunakan ekstensi domain berisiko tinggi ({domain_cek}).")
+
+    # Auto-Generator Draf Email Abuse Takedown jika ditemukan risiko KRITIS atau WASPADA
+    if any(x.startswith(("[KRITIS]", "[WASPADA]")) for x in hasil["indikator_risiko"]):
+        url_mentah = hasil.get("url_tujuan_akhir", target_url)
+        defanged_domain = domain_cek.replace(".", "[.]")
+        defanged_url = url_mentah.replace("https://", "hxxps://").replace("http://", "hxxp://").replace(domain_cek, defanged_domain, 1)
+        tgl_buat = hasil["info_domain_akhir"].get("tanggal_dibuat", "Unknown (Check WHOIS)")
+        bukti_list = []
+        for i in hasil["indikator_risiko"]:
+            if "sangat baru" in i.lower():
+                bukti_list.append(f"Newly registered domain ({w_info.get('umur_domain_hari')} days old, high phishing risk)")
+            elif "ekstensi domain berisiko" in i.lower():
+                bukti_list.append(f"High-risk TLD extension ({domain_cek})")
+            elif "typosquatting" in i.lower():
+                bukti_list.append(f"Brand impersonation / typosquatting ({domain_cek})")
+            elif "telegram" in i.lower():
+                bukti_list.append("Active Telegram Bot API data exfiltration endpoint found in source code")
+            elif "discord" in i.lower():
+                bukti_list.append("Active Discord Webhook credential logger found in source code")
+            elif "iming-iming" in i.lower() or "form login" in i.lower():
+                bukti_list.append("Deceptive credential/OTP harvesting form detected")
+        bukti_bersih = "; ".join(bukti_list) if bukti_list else "Suspicious phishing/scam infrastructure detected" 
+        draf_email = (
+            f"Subject: [ABUSE / PHISHING REPORT] Malicious Domain - {defanged_domain}\n\n"
+            f"Hello Abuse & Trust/Safety Team,\n\n"
+            f"I am writing to report an active phishing/scam website designed to harvest user credentials or sensitive data.\n\n"
+            f"- Phishing URL: {defanged_url}\n"
+            f"- Impersonated Brand / Target: {merek_terdeteksi}\n"
+            f"- Domain Registration Date (WHOIS): {tgl_buat}\n"
+            f"- Technical Findings: {bukti_bersih}\n\n"
+            f"Please investigate and suspend this domain/hosting service to prevent further user compromise.\n\n"
+            f"Best regards,\n"
+            f"darkwolfProject (Independent Security Researcher)"
+        )
+        hasil["draf_laporan_abuse_siap_kirim"] = draf_email
+        console.print(Panel(draf_email, title="[bold red]DRAF EMAIL LAPORAN ABUSE TAKEDOWN (OTOMATIS DEFANGED)[/bold red]", border_style="red"))
+
     return hasil
 
 def analisis_statis_file(file_path):
