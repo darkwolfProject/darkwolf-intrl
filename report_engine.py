@@ -70,6 +70,12 @@ def bangun_graf_maltego(data_hasil):
                     edges.append({"from": m_id, "to": c_id, "label": k[:15]})
                 elif isinstance(v, list):
                     for item in v[:15]:
+                        if isinstance(item, dict) and "kategori" in item:
+                            dork_label = item.get("kategori", "Google Dork")
+                            dork_url = item.get("url_pencarian", "")
+                            c_id = add_node(dork_label, "item", f"{dork_label} -> {dork_url}")
+                            edges.append({"from": m_id, "to": c_id, "label": "dork_osint"})
+                            continue
                         grp = "danger" if any(x in str(item).lower() for x in ["kritis", "waspada", "telegram", "discord", "tiruan", "sms", "accessibility"]) else "item"
                         c_id = add_node(str(item), grp, str(item))
                         edges.append({"from": m_id, "to": c_id, "label": k[:15]})
@@ -145,6 +151,7 @@ pre{{background:#0d1117;padding:12px;border-radius:6px;border:1px solid #21262d;
 <button class="btn" onclick="network.fit()">Reset Zoom Graf</button>
 <button class="btn" style="background:#1f6feb" onclick="navigator.clipboard.writeText(document.getElementById('rawjson').innerText);alert('JSON disalin!')">Salin JSON</button>
 {kartu_abuse}
+    {f"<div class='card' style='border-color:#238636'><h3 style='color:#7ee787'>AKSI CEPAT OSINT NOMOR TELEPON</h3><div>" + "".join([f"<a href='{u}' target='_blank' class='btn' style='text-decoration:none;display:inline-block;background:{c}'>{t}</a>" for t, u, c in [("WhatsApp (wa.me)", data_hasil.get("phone_number_osint", {}).get("korelasi_platform_pesan", {}).get("whatsapp_click_to_chat", ""), "#238636"), ("Telegram (t.me)", data_hasil.get("phone_number_osint", {}).get("korelasi_platform_pesan", {}).get("telegram_direct_link", ""), "#1f6feb")] + [(d["kategori"], d["url_pencarian"], "#8957e5") for d in data_hasil.get("phone_number_osint", {}).get("generator_google_dork", [])] if u]) + "</div></div>" if "phone_number_osint" in data_hasil else ""}
 {kartu_modul}
 <div class="card"><h3>{no + 1}. FULL RAW JSON DUMP</h3><pre id="rawjson">{json_full_str}</pre></div>
 </div><script>
