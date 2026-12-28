@@ -3,3 +3,14 @@ laporan_intel_*
 arsip_laporan/
 hasil_bongkar_*
 __pycache__/
+
+# Laporan hasil investigasi OSINT (Mencegah kebocoran data sensitif)
+laporan_intel_*.json
+laporan_intel_*.html
+*.json
+*.html
+
+# File konfigurasi API Key & Cache Python
+.env
+__pycache__/
+*.py[cod]

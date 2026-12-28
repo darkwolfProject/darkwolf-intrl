@@ -376,6 +376,182 @@ def analisis_statis_file(file_path):
     return laporan_file
 
 # 4. GENERATOR LAPORAN + AUTO-COPY KE DOWNLOAD HP
+# MODUL 6: METADATA & FILE FORENSICS (EXIF, GPS & PDF)
+def _konversi_gps_desimal(koordinat):
+    derajat = float(koordinat[0])
+    menit = float(koordinat[1])
+    detik = float(koordinat[2])
+    return derajat + (menit / 60.0) + (detik / 3600.0)
+
+def analisis_metadata_forensik(file_path):
+    from PIL import Image, ExifTags
+    from pypdf import PdfReader
+
+    if not os.path.exists(file_path):
+        return {"error": f"File tidak ditemukan: {file_path}"}
+
+    sha256 = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(4096), b""):
+            sha256.update(chunk)
+
+    ekstensi = os.path.splitext(file_path)[1].lower()
+    laporan_meta = {
+        "nama_file": os.path.basename(file_path),
+        "ukuran_kb": round(os.path.getsize(file_path) / 1024, 2),
+        "sha256": sha256.hexdigest(),
+        "tipe_file": ekstensi,
+        "metadata_terdeteksi": {},
+        "indikator_forensik": []
+    }
+
+    if ekstensi in [".jpg", ".jpeg", ".png", ".webp", ".tiff"]:
+        try:
+            img = Image.open(file_path)
+            laporan_meta["metadata_terdeteksi"]["Format"] = img.format
+            laporan_meta["metadata_terdeteksi"]["Resolusi"] = f"{img.width}x{img.height}"
+            exif_raw = img._getexif() if hasattr(img, "_getexif") else None
+
+            if not exif_raw:
+                laporan_meta["indikator_forensik"].append("[INFO] Metadata EXIF kosong (kemungkinan sudah dihapus oleh medsos/WhatsApp).")
+                return laporan_meta
+
+            gps_info = {}
+            tag_target = ["Make", "Model", "Software", "DateTimeOriginal", "DateTime", "Artist", "Copyright"]
+            for tag_id, val in exif_raw.items():
+                nama_tag = ExifTags.TAGS.get(tag_id, tag_id)
+                if nama_tag == "GPSInfo":
+                    for gps_id in val:
+                        sub_tag = ExifTags.GPSTAGS.get(gps_id, gps_id)
+                        gps_info[sub_tag] = val[gps_id]
+                elif nama_tag in tag_target:
+                    laporan_meta["metadata_terdeteksi"][nama_tag] = str(val).strip()
+
+            sw = laporan_meta["metadata_terdeteksi"].get("Software", "").lower()
+            if any(ed in sw for ed in ["photoshop", "picsart", "snapseed", "lightroom", "gimp", "canva"]):
+                laporan_meta["indikator_forensik"].append(f"[WASPADA] Terdeteksi jejak aplikasi pengedit gambar ({laporan_meta['metadata_terdeteksi']['Software']}).")
+
+            if "GPSLatitude" in gps_info and "GPSLongitude" in gps_info:
+                lat = _konversi_gps_desimal(gps_info["GPSLatitude"])
+                if gps_info.get("GPSLatitudeRef") != "N":
+                    lat = -lat
+                lon = _konversi_gps_desimal(gps_info["GPSLongitude"])
+                if gps_info.get("GPSLongitudeRef") != "E":
+                    lon = -lon
+
+                koordinat_str = f"{lat:.6f}, {lon:.6f}"
+                maps_link = f"https://google.com/maps?=q{lat:.6f},{lon:.6f}"
+                laporan_meta["gps_koordinat"] = koordinat_str
+                laporan_meta["google_maps_url"] = maps_link
+                laporan_meta["indikator_forensik"].append(f"[KRITIS] Geotagging GPS aktif ditemukan: {koordinat_str} ({maps_link})")
+
+        except Exception as e:
+            laporan_meta["error"] = f"Gagal membaca EXIF gambar: {e}"
+
+    elif ekstensi == ".pdf":
+        try:
+            reader = PdfReader(file_path)
+            laporan_meta["metadata_terdeteksi"]["Jumlah_Halaman"] = len(reader.pages)
+            if reader.metadata:
+                for k, v in reader.metadata.items():
+                    laporan_meta["metadata_terdeteksi"][k.replace("/", "")] = str(v)
+                laporan_meta["indikator_forensik"].append("[INFO] Metadata dokumen PDF berhasil diekstrak.")
+        except Exception as e:
+            laporan_meta["error"] = f"Gagal membaca metadata PDF: {e}"
+    else:
+        laporan_meta["error"] = "Format file belum didukung (gunakan JPG, JPEG, PNG, WEBP, atau PDF)."
+
+# MODUL 7: PHONE NUMBER OSINT & PASSIVE FOOTPRINT RECON
+def analisis_nomor_telepon(nomor_input, region_default="ID"):
+    try:
+        import phonenumbers
+        import urllib.parse
+        from phonenumbers import geocoder, carrier, timezone, number_type, PhoneNumberType
+    except ImportError:
+        return {"error": "Library 'phonenumbers' belum terinstal. Jalankan: pip install phonenumbers"}
+
+    laporan_telp = {
+        "input_awal": nomor_input,
+        "validasi_struktur": {},
+        "identifikasi_operator_wilayah": {},
+        "korelasi_platform_pesan": {},
+        "generator_google_dork": [],
+        "indikator_osint": []
+    }
+
+    try:
+        parsed_num = phonenumbers.parse(nomor_input, region_default)
+        is_valid = phonenumbers.is_valid_number(parsed_num)
+        is_possible = phonenumbers.is_possible_number(parsed_num)
+
+        e164_fmt = phonenumbers.format_number(parsed_num, phonenumbers.PhoneNumberFormat.E164)
+        intl_fmt = phonenumbers.format_number(parsed_num, phonenumbers.PhoneNumberFormat.INTERNATIONAL)
+        nat_fmt = phonenumbers.format_number(parsed_num, phonenumbers.PhoneNumberFormat.NATIONAL)
+        angka_bersih = e164_fmt.replace("+", "")
+        lokal_tanpa_spasi = nat_fmt.replace(" ", "").replace("-", "")
+
+        tipe_map = {
+            PhoneNumberType.MOBILE: "Seluler (Mobile)",
+            PhoneNumberType.FIXED_LINE: "Telepon Rumah / Kabel (Fixed Line)",
+            PhoneNumberType.FIXED_LINE_OR_MOBILE: "Fixed Line atau Seluler",
+            PhoneNumberType.VOIP: "VoIP / Virtual Number (Waspada potensi nomor virtual)",
+            PhoneNumberType.TOLL_FREE: "Bebas Pulsa (Toll-Free)",
+            PhoneNumberType.UNKNOWN: "Tidak Diketahui"
+        }
+        tipe_raw = number_type(parsed_num)
+        tipe_str = tipe_map.get(tipe_raw, "Lainnya")
+
+        laporan_telp["validasi_struktur"] = {
+            "nomor_valid": is_valid,
+            "struktur_mungkin": is_possible,
+            "kode_negara": f"+{parsed_num.country_code}",
+            "format_e164": e164_fmt,
+            "format_internasional": intl_fmt,
+            "format_lokal": lokal_tanpa_spasi,
+            "tipe_nomor": tipe_str
+        }
+
+        if not is_valid:
+            laporan_telp["indikator_osint"].append("[WASPADA] Struktur nomor tidak valid menurut standar penomoran internasional.")
+            return laporan_telp
+
+        if tipe_raw == PhoneNumberType.VOIP:
+            laporan_telp["indikator_osint"].append("[WASPADA] Nomor bertipe VoIP/Virtual (sering dimanfaatkan untuk akun anonim atau spam).")
+
+        nama_operator = carrier.name_for_number(parsed_num, "id") or carrier.name_for_number(parsed_num, "en") or "Tidak teridentifikasi"
+        wilayah_geografis = geocoder.description_for_number(parsed_num, "id") or geocoder.description_for_number(parsed_num, "en") or "Tidak diketahui"
+        zona_waktu = list(timezone.time_zones_for_number(parsed_num))
+
+        laporan_telp["identifikasi_operator_wilayah"] = {
+            "operator_awal_hlr": nama_operator,
+            "wilayah_asal_nomor": wilayah_geografis,
+            "zona_waktu": zona_waktu,
+            "catatan_hlr": "Menampilkan operator penerbit awal blok nomor (sebelum portabilitas/MNP jika ada)."
+        }
+
+        laporan_telp["korelasi_platform_pesan"] = {
+            "whatsapp_click_to_chat": f"https://wa.me{angka_bersih}",
+            "telegram_direct_link": f"https://t.me{e164_fmt}",
+            "catatan_privasi": "Tautan publik langsung; ketersediaan akun hanya terlihat jika pengguna mengaktifkan privasi publik."
+        }
+
+        variasi_query = f'"{lokal_tanpa_spasi}" OR "{e164_fmt}" OR "{angka_bersih}" OR "{intl_fmt}"'
+        q_umum = urllib.parse.quote(variasi_query)
+        q_scam = urllib.parse.quote(f'({variasi_query}) AND (penipu OR scam OR penipuan OR spam OR pinjol)')
+        q_dokumen = urllib.parse.quote(f'({variasi_query}) filetype:pdf OR filetype:xls OR filetype:txt')
+
+        laporan_telp["generator_google_dork"] = [
+            {"kategori": "Jejak Web & Medsos Umum", "query_mentah": variasi_query, "url_pencarian": f"https://google.com{q_umum}"},
+            {"kategori": "Cek Laporan Penipuan / Spam Publik", "query_mentah": f"({variasi_query}) AND (penipu OR scam OR penipuan)", "url_pencarian": f"https://google.com{q_scam}"},
+            {"kategori": "Jejak Dokumen Bocor / Publik (PDF/XLS/TXT)", "query_mentah": f"({variasi_query}) filetype:pdf OR filetype:xls", "url_pencarian": f"https://google.com{q_dokumen}"}
+        ]
+        laporan_telp["indikator_osint"].append(f"[INFO] Validasi & HLR selesai: {nama_operator} ({wilayah_geografis}) - {tipe_str}.")
+
+    except Exception as e:
+        laporan_telp["error"] = f"Gagal mem-parsing nomor telepon: {e}"
+
+    return laporan_telp
+
 from report_engine import ekspor_laporan
 
 # 5. MENU UTAMA
@@ -386,8 +562,10 @@ async def main():
     console.print("3. Audit Link Mencurigakan (Redirect & Deteksi Phishing/Bot)")
     console.print("4. Bongkar File APK / ZIP (Analisis Statis + Cek Hash VirusTotal)")
     console.print("5. Audit Keamanan Web Pasif (Security Headers) & Cek Data Breach Email/USN")
+    console.print("6. Metadata & File Forensics (Ekstrak EXIF Kamera, GPS Geotag & Dokumen PDF)")
+    console.print("7. Phone Number OSINT (Validasi E.164, Operator HLR, Zona Waktu & Google Dork)")
 
-    pilihan = input("\nPilih modul (1/2/3/4/5): ").strip()
+    pilihan = input("\nPilih modul (1/2/3/4/5/6/7): ").strip()
     mode_lap = input("Format laporan (1 = Ringkas, 2 = Panjang, 3 = Lengkap Seluruhnya) [default: 3]: ").strip()
     mode_laporan = "ringkas" if mode_lap == "1" else ("panjang" if mode_lap == "2" else "lengkap_full")
     hasil_investigasi = {}
@@ -433,7 +611,22 @@ async def main():
                 hasil_investigasi["cek_breach_email"] = await cek_breach_email_hibp(session, em)
                 if usn:
                     hasil_investigasi["korelasi_username"] = await cek_username_osint(session, usn)
+
+        elif pilihan == "6":
+            path_media = input("Masukkan path file Gambar atau PDF (misal: /sdcard/Download/foto.jpg): ").strip()
+            console.print("[yellow]Mengekstrak metadata EXIF, koordinat GPS & jejak forensik file...[/yellow]")
+            hasil_meta = analisis_metadata_forensik(path_media)
+            hasil_investigasi["metadata_forensik"] = hasil_meta
+            if hasil_meta.get("sha256"):
+                hasil_investigasi["virustotal_reputasi"] = await cek_virustotal_hash(session, hasil_meta["sha256"])
+
+        elif pilihan == "7":
+            nomor_target = input("Masukkan Nomor Telepon (misal: 081234567890 atau +6281234567890): ").strip()
+            kode_negara = input("Kode negara default jika tanpa '+' [default: ID]: ").strip().upper() or "ID"
+            console.print("[yellow]Menganalisis struktur E.164, operator HLR, zona waktu & menyusun dork publik...[/yellow]")
+            hasil_investigasi["phone_number_osint"] = analisis_nomor_telepon(nomor_target, region_default=kode_negara)
         else:
+
             console.print("[red]Pilihan tidak valid.[/red]")
             return
 
