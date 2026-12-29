@@ -739,6 +739,154 @@ def korelasi_jejak_digital(nomor_input="", username_input="", email_input="", re
     hasil["kesimpulan_otomatis"] = ringkasan
     return hasil
 
+
+# MODUL 9: PHOTO-TO-GEOINT & SUNCALC TRAJECTORY ENGINE
+def ekstrak_gps_dan_waktu_foto(path_foto):
+    import os
+    from datetime import datetime, timezone
+    if not os.path.exists(path_foto):
+        return None, None, None, f"File tidak ditemukan: {path_foto}"
+    try:
+        from PIL import Image, ExifTags
+        img = Image.open(path_foto)
+        exif_raw = img._getexif()
+        if not exif_raw:
+            return None, None, None, "Metadata EXIF kosong (kemungkinan sudah dihapus oleh WhatsApp/Medsos)."
+
+        exif = {ExifTags.TAGS.get(k, k): v for k, v in exif_raw.items()}
+        waktu_str = exif.get("DateTimeOriginal") or exif.get("DateTime")
+        dt_obj = None
+        if waktu_str:
+            try:
+                dt_obj = datetime.strptime(str(waktu_str), "%Y:%m:%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            except Exception:
+                dt_obj = None
+
+        gps_info = exif.get("GPSInfo")
+        if not gps_info:
+            return None, None, dt_obj, "Foto memiliki EXIF kamera, tetapi koordinat GPS tidak aktif saat difoto."
+
+        gps = {ExifTags.GPSTAGS.get(k, k): v for k, v in gps_info.items()}
+        def to_deg(val):
+            return float(val[0]) + float(val[1]) / 60.0 + float(val[2]) / 3600.0
+
+        if "GPSLatitude" in gps and "GPSLongitude" in gps:
+            lat = to_deg(gps["GPSLatitude"])
+            if gps.get("GPSLatitudeRef") == "S":
+                lat = -lat
+            lon = to_deg(gps["GPSLongitude"])
+            if gps.get("GPSLongitudeRef") == "W":
+                lon = -lon
+            return round(lat, 6), round(lon, 6), dt_obj, "SUKSES: Koordinat GPS & EXIF berhasil diekstrak dari foto!"
+        return None, None, dt_obj, "Tag GPSInfo ditemukan tetapi data koordinat tidak lengkap."
+    except Exception as e:
+        return None, None, None, f"Gagal membaca EXIF foto: {e}"
+
+def analisis_geoint_suncalc(lat_str="", lon_str="", tanggal_str="", jam_utc_str="", path_foto=""):
+    import math, os
+    from datetime import datetime, timezone
+
+    info_foto = {}
+    if path_foto:
+        lat_f, lon_f, dt_f, msg_f = ekstrak_gps_dan_waktu_foto(path_foto)
+        info_foto = {
+            "file_dianalisis": os.path.basename(path_foto),
+            "status_ekstraksi_exif": msg_f,
+            "alat_visual_pivot": {
+                "google_lens_upload": "https://https://google.com",
+                "yandex_images_reverse": "https://https://yandex.com",
+                "tineye_reverse": "https://https://tineye.com"
+            }
+        }
+        if lat_f is not None and lon_f is not None:
+            lat_str, lon_str = str(lat_f), str(lon_f)
+            if dt_f and not tanggal_str:
+                tanggal_str = dt_f.strftime("%Y-%m-%d")
+                jam_utc_str = dt_f.strftime("%H:%M")
+        else:
+            return {
+                "mode_analisis": "Visual GEOINT Pivot (Tanpa Koordinat GPS EXIF)",
+                "analisis_foto": info_foto,
+                "langkah_investigasi_lanjutan": [
+                    "1. Metadata GPS pada foto ini kosong/terhapus.",
+                    "2. Gunakan Yandex Images atau Google Lens (tombol di HTML) untuk melacak bentuk gedung, plang jalan, tiang listrik, atau vegetasi di dalam foto.",
+                    "3. Jika sudah menemukan perkiraan kotanya di peta, jalankan ulang Modul 9 dengan input koordinat manual untuk memverifikasi arah bayangan matahari."
+                ]
+            }
+
+    try:
+        lat = float(lat_str.replace(",", ".").strip())
+        lon = float(lon_str.replace(",", ".").strip())
+        if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+            return {"error": "Koordinat di luar jangkauan valid (Latitude: -90..90, Longitude: -180..180)."}
+    except Exception:
+        return {"error": "Format koordinat tidak valid. Gunakan angka desimal, contoh: -3.3683 dan 135.4964"}
+
+    try:
+        if tanggal_str and jam_utc_str:
+            dt = datetime.strptime(f"{tanggal_str} {jam_utc_str}", "%Y-%m-%d %H:%M").replace(tzinfo=timezone.utc)
+        else:
+            dt = datetime.now(timezone.utc)
+    except Exception:
+        return {"error": "Format tanggal/jam salah. Gunakan YYYY-MM-DD dan HH:MM (UTC)."}
+
+    n = dt.timetuple().tm_yday
+    jam_desimal = dt.hour + dt.minute / 60.0 + dt.second / 3600.0
+    decl = math.radians(23.44 * math.sin(math.radians((360.0 / 365.0) * (n - 81))))
+    b = math.radians((360.0 / 365.0) * (n - 81))
+    eot = 9.87 * math.sin(2 * b) - 7.53 * math.cos(b) - 1.5 * math.sin(b)
+    solar_time = jam_desimal + (4.0 * lon + eot) / 60.0
+    hra = math.radians(15.0 * (solar_time - 12.0))
+
+    lat_rad = math.radians(lat)
+    sin_alt = math.sin(lat_rad) * math.sin(decl) + math.cos(lat_rad) * math.cos(decl) * math.cos(hra)
+    alt_rad = math.asin(max(-1.0, min(1.0, sin_alt)))
+    alt_deg = math.degrees(alt_rad)
+
+    cos_az = (math.sin(decl) - math.sin(alt_rad) * math.sin(lat_rad)) / (max(0.0001, math.cos(alt_rad) * math.cos(lat_rad)))
+    az_deg = math.degrees(math.acos(max(-1.0, min(1.0, cos_az))))
+    if math.sin(hra) > 0:
+        az_deg = 360.0 - az_deg
+
+    shadow_az = (az_deg + 180.0) % 360.0
+    arah_kompas = ["Utara (N)", "Timur Laut (NE)", "Timur (E)", "Tenggara (SE)", "Selatan (S)", "Barat Daya (SW)", "Barat (W)", "Barat Laut (NW)"]
+    idx_sun = int((az_deg + 22.5) // 45) % 8
+    idx_shd = int((shadow_az + 22.5) // 45) % 8
+
+    if alt_deg <= 0:
+        status_cahaya = "MALAM / MATAHARI DI BAWAH UFUK"
+        rasio_bayangan = "N/A (Malam Hari)"
+    else:
+        status_cahaya = "SIANG HARI (Matahari di atas ufuk)"
+        rasio = 1.0 / math.tan(alt_rad)
+        rasio_bayangan = f"{round(rasio, 2)}x tinggi objek"
+
+    waktu_suncalc = dt.strftime("%Y.%m.%d/%H:%M")
+    res = {
+        "koordinat_target": f"{lat}, {lon}",
+        "waktu_analisis_utc": dt.strftime("%Y-%m-%d %H:%M UTC"),
+        "kalkulasi_astronomi_matahari": {
+            "status_cahaya": status_cahaya,
+            "ketinggian_matahari_altitude": f"{round(alt_deg, 2)} derajat",
+            "arah_matahari_azimuth": f"{round(az_deg, 2)} derajat ({arah_kompas[idx_sun]})",
+            "arah_bayangan_objek": f"{round(shadow_az, 2)} derajat ({arah_kompas[idx_shd]})",
+            "estimasi_panjang_bayangan": rasio_bayangan
+        },
+        "tautan_verifikasi_peta": {
+            "suncalc_interaktif": "https://" + f"www.suncalc.org/#/{lat},{lon},17/{waktu_suncalc}/1/3",
+            "google_maps_satellite": "https://" + f"https://google.com{lat},{lon}&zoom=18&basemap=satellite",
+            "google_street_view": "https://" + f"https://google.com{lat},{lon}",
+            "yandex_maps": "https://" + f"https://yandex.com{lon}%2C{lat}&z=17&l=sat"
+        },
+        "panduan_forensik": [
+            f"Bayangan asli di lokasi ini harus mengarah ke {arah_kompas[idx_shd]} ({round(shadow_az, 1)} derajat).",
+            "Buka tautan SunCalc atau Google Street View di HTML untuk mencocokkan bentuk bangunan & vegetasi."
+        ]
+    }
+    if info_foto:
+        res["analisis_foto"] = info_foto
+    return res
+
 from report_engine import ekspor_laporan
 
 # 5. MENU UTAMA
@@ -752,8 +900,9 @@ async def main():
     console.print("6. Metadata & File Forensics (Ekstrak EXIF Kamera, GPS Geotag & Dokumen PDF)")
     console.print("7. Phone Number OSINT (Validasi E.164, Operator HLR, Zona Waktu & Google Dork)")
     console.print("8. Unified Identity & Email Footprint Correlation (Nomor, Username & Email)")
+    console.print("9. GEOINT & SunCalc Helper (Analisis Bayangan Matahari, Koordinat & Street View)")
 
-    pilihan = input("\nPilih modul (1/2/3/4/5/6/7/8): ").strip()
+    pilihan = input("\nPilih modul (1/2/3/4/5/6/7/8/9): ").strip()
     mode_lap = input("Format laporan (1 = Ringkas, 2 = Panjang, 3 = Lengkap Seluruhnya) [default: 3]: ").strip()
     mode_laporan = "ringkas" if mode_lap == "1" else ("panjang" if mode_lap == "2" else "lengkap_full")
     hasil_investigasi = {}
@@ -819,6 +968,19 @@ async def main():
             email_target = input("Masukkan Alamat Email (Enter untuk lewati): ").strip()
             console.print("[yellow]Menyusun matriks korelasi nomor, username & email...[/yellow]")
             hasil_investigasi["korelasi_jejak_digital"] = korelasi_jejak_digital(nomor_target, user_target, email_target)
+        elif pilihan == "9":
+            mode_geo = input("Pilih sumber GEOINT (1 = Dari File Foto, 2 = Input Koordinat Manual): ").strip()
+            if mode_geo == "1":
+                foto_in = input("Masukkan path file foto (contoh: /sdcard/Download/bukti.jpg): ").strip()
+                console.print("[yellow]Mengekstrak GPS EXIF, menghitung sudut matahari & menyiapkan Visual Pivot...[/yellow]")
+                hasil_investigasi["geoint_suncalc"] = analisis_geoint_suncalc(path_foto=foto_in)
+            else:
+                lat_in = input("Masukkan Latitude (contoh: -3.3683): ").strip()
+                lon_in = input("Masukkan Longitude (contoh: 135.4964): ").strip()
+                tgl_in = input("Masukkan Tanggal UTC YYYY-MM-DD (Enter untuk hari ini): ").strip()
+                jam_in = input("Masukkan Jam UTC HH:MM (Enter untuk sekarang): ").strip()
+                console.print("[yellow]Menghitung sudut matahari, arah bayangan & menyusun peta GEOINT...[/yellow]")
+                hasil_investigasi["geoint_suncalc"] = analisis_geoint_suncalc(lat_in, lon_in, tgl_in, jam_in)
         else:
 
             console.print("[red]Pilihan tidak valid.[/red]")

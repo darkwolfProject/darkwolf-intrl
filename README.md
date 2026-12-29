@@ -2,11 +2,11 @@
 
 **DARKWOLF INTEL-OSINT** adalah toolkit intelijen sumber terbuka (*Open-Source Intelligence*) dan audit keamanan pasif berbasis Python yang dirancang ringan untuk lingkungan **Termux (Android)** maupun sistem operasi berbasis Linux.
 
-Toolkit ini berfokus pada investigasi defensif, analisis ancaman *phishing/malware*, forensik berkas statis, serta visualisasi hubungan entitas (*Maltego-Style Link Graph*) dalam format laporan HTML interaktif.
+Toolkit ini berfokus pada investigasi defensif, analisis ancaman *phishing/malware*, korelasi identitas lintas-entitas, forensik berkas statis, analisis geospasial (GEOINT), serta visualisasi hubungan entitas (*Maltego-Style Link Graph*) dalam format laporan HTML interaktif.
 
 ---
 
-## Arsitektur & Daftar Modul (v5.0)
+## Arsitektur & Daftar Modul (9 Modul Lengkap)
 
 1. **Modul 1: Intelijen Domain & Infrastruktur IP**
    * Pemeriksaan data WHOIS (tanggal registrasi, umur domain, registrar, dan status `clientHold`).
@@ -25,7 +25,13 @@ Toolkit ini berfokus pada investigasi defensif, analisis ancaman *phishing/malwa
    * Ekstraksi metadata EXIF kamera, koordinat GPS geotag pada gambar, serta properti pembuat dan perangkat lunak pada dokumen PDF.
 7. **Modul 7: Phone Number OSINT & Passive Footprint Recon**
    * Validasi struktur nomor telepon internasional standar **E.164** (`libphonenumber`), identifikasi tipe jaringan (Seluler vs. VoIP/Virtual), operator awal (HLR prefix), dan zona waktu wilayah.
-   * Generator tautan korelasi platform pesan publik (`wa.me` & `t.me`) serta penyusun *Google Dork* otomatis untuk mendeteksi jejak publik maupun laporan penipuan.
+   * Generator tautan korelasi platform pesan publik (`wa.me` & `t.me`) serta penyusun *Google Dork* otomatis.
+8. **Modul 8: Unified Identity & Email Footprint Correlation**
+   * Korelasi lintas-entitas (*Cross-Entity Pivot*) yang menghubungkan **Nomor Telepon**, **Username**, dan **Alamat Email** lengkap dengan kesimpulan otomatis.
+   * Analisis penyedia email, deteksi layanan *disposable/temp mail*, pengecekan profil publik **Gravatar** (MD5 hash pasif), verifikasi aktif **GitHub API & Telegram**, serta penyusunan matriks *Google Dork* gabungan.
+9. **Modul 9: Photo-to-GEOINT & SunCalc Trajectory Helper**
+   * Ekstraksi otomatis koordinat GPS & waktu EXIF dari file foto maupun input koordinat manual.
+   * Perhitungan astronomi sudut matahari (*Solar Altitude & Azimuth*), arah jatuhnya bayangan objek, serta integrasi tautan verifikasi peta (**SunCalc**, **Google Maps Satelit**, **Google Street View**, dan **Yandex/Google Lens Reverse Image**).
 
 ---
 
@@ -33,7 +39,7 @@ Toolkit ini berfokus pada investigasi defensif, analisis ancaman *phishing/malwa
 
 Setiap sesi investigasi otomatis diekspor ke dalam dua format laporan:
 * **JSON Terstruktur:** Menyimpan seluruh data mentah dan klasifikasi tingkat risiko ancaman secara sistematis.
-* **HTML Link Graph Interaktif:** Menggunakan `vis-network` untuk memetakan hubungan antar-entitas secara visual, dilengkapi dengan tombol aksi cepat (salin draf laporan *abuse* serta tautan *Google Dork*).
+* **HTML Link Graph Interaktif:** Menggunakan `vis-network` untuk memetakan hubungan antar-entitas secara visual, dilengkapi dengan tombol aksi cepat (salin draf laporan *abuse*, korelasi platform pesan, *Google Dork*, serta simulasi peta GEOINT).
 
 ---
 
@@ -44,7 +50,7 @@ Setiap sesi investigasi otomatis diekspor ke dalam dua format laporan:
 git clone https://github.com
 cd darkwolf-intrl
 pip install -r requirements.txt
-pip install phonenumbers
+pip install phonenumbers pillow
 ```
 *(Opsional: Pasang `apktool` di Termux jika ingin menggunakan fitur dekompilasi statis pada Modul 4).*
 
