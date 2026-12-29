@@ -552,6 +552,193 @@ def analisis_nomor_telepon(nomor_input, region_default="ID"):
 
     return laporan_telp
 
+
+# MODUL 8: CROSS-ENTITY DIGITAL FOOTPRINT CORRELATION (PRO ENGINE)
+def korelasi_jejak_digital(nomor_input="", username_input="", email_input="", region_default="ID"):
+    import urllib.parse
+    import urllib.request
+    import json
+    import hashlib
+
+    # 1. Auto-detect jika user salah memasukkan email/username di kolom nomor
+    if nomor_input and not email_input and "@" in nomor_input and "." in nomor_input:
+        email_input = nomor_input
+        nomor_input = ""
+    elif nomor_input and not username_input and not any(c.isdigit() for c in nomor_input):
+        username_input = nomor_input
+        nomor_input = ""
+
+    hasil = {
+        "target_nomor": nomor_input or "Tidak diisi",
+        "target_username": username_input or "Tidak diisi",
+        "target_email": email_input or "Tidak diisi",
+        "jenis_osint": "Unified Identity & Email Footprint Correlation (Passive)",
+        "entitas_ternormalisasi": {},
+        "analisis_email": {},
+        "pengecekan_aktif_publik": {},
+        "korelasi_silang_dork": [],
+        "indikator_investigasi": []
+    }
+
+    if not nomor_input and not username_input and not email_input:
+        return {"error": "Minimal masukkan Nomor Telepon, Username, atau Email."}
+
+    # 2. Normalisasi Nomor Telepon
+    v_num = []
+    if nomor_input:
+        try:
+            import phonenumbers
+            p = phonenumbers.parse(nomor_input, region_default)
+            if phonenumbers.is_valid_number(p):
+                e164 = phonenumbers.format_number(p, phonenumbers.PhoneNumberFormat.E164)
+                nat = phonenumbers.format_number(p, phonenumbers.PhoneNumberFormat.NATIONAL).replace(" ", "").replace("-", "")
+                v_num = list(dict.fromkeys([nat, e164, e164.replace("+", "")]))
+                hasil["entitas_ternormalisasi"]["nomor_formats"] = v_num
+            else:
+                v_num = [nomor_input]
+        except Exception:
+            v_num = [nomor_input]
+
+    # 3. Analisis Email (Domain, Disposable Check, Ekstraksi Handle, Gravatar MD5)
+    v_email = []
+    kandidat_user_dari_email = ""
+    if email_input and "@" in email_input:
+        em_clean = email_input.strip().lower()
+        local_part, domain_part = em_clean.split("@", 1)
+        v_email = [em_clean]
+        kandidat_user_dari_email = local_part
+        hasil["entitas_ternormalisasi"]["email_target"] = em_clean
+
+        disposable_domains = {"tempmail.com", "10minutemail.com", "guerrillamail.com", "mailinator.com", "yopmail.com", "trashmail.com"}
+        is_disposable = domain_part in disposable_domains
+        hasil["analisis_email"] = {
+            "local_part_handle": local_part,
+            "domain_penyedia": domain_part,
+            "indikasi_email_sementara": "YA (Waspada Temp Mail)" if is_disposable else "Bukan domain disposable umum"
+        }
+        if is_disposable:
+            hasil["indikator_investigasi"].append(f"[WASPADA] Email menggunakan layanan sementara/disposable ({domain_part}).")
+
+        # Cek Profil Publik Gravatar (MD5 Hash Pasif)
+        md5_hash = hashlib.md5(em_clean.encode("utf-8")).hexdigest()
+        grav_url = f"https://gravatar.com{md5_hash}.json"
+        try:
+            req_g = urllib.request.Request(grav_url, headers={"User-Agent": "DARKWOLF-OSINT"})
+            with urllib.request.urlopen(req_g, timeout=4) as rg:
+                if rg.status == 200:
+                    g_json = json.loads(rg.read().decode())
+                    entry = g_json.get("entry", [{}])[0]
+                    hasil["pengecekan_aktif_publik"]["gravatar"] = {
+                        "status": "DITEMUKAN",
+                        "display_name": entry.get("displayName", "-"),
+                        "profile_url": entry.get("profileUrl", f"https://gravatar.com{md5_hash}")
+                    }
+                    hasil["indikator_investigasi"].append("[FOUND] Profil publik Gravatar terdeteksi untuk email ini.")
+        except Exception:
+            hasil["pengecekan_aktif_publik"]["gravatar"] = "Tidak ada profil Gravatar publik"
+
+    # 4. Normalisasi Username + Live Check GitHub & Telegram
+    v_usr = []
+    target_u = username_input or kandidat_user_dari_email
+    if target_u:
+        u = target_u.lstrip("@").strip()
+        v_usr = list(dict.fromkeys([u, f"@{u}", u.lower()]))
+        hasil["entitas_ternormalisasi"]["username_variants"] = v_usr
+
+        try:
+            req_gh = urllib.request.Request(f"https://github.com{u}", headers={"User-Agent": "DARKWOLF-OSINT"})
+            with urllib.request.urlopen(req_gh, timeout=4) as resp:
+                if resp.status == 200:
+                    gh = json.loads(resp.read().decode())
+                    hasil["pengecekan_aktif_publik"]["github"] = {
+                        "status": "DITEMUKAN",
+                        "url": gh.get("html_url"),
+                        "bio": gh.get("bio") or "-"
+                    }
+                    hasil["indikator_investigasi"].append(f"[FOUND] Akun GitHub aktif ditemukan untuk handle '{u}'.")
+        except Exception:
+            hasil["pengecekan_aktif_publik"]["github"] = "Tidak ditemukan"
+
+        try:
+            req_tg = urllib.request.Request(f"https://t.me{u}", headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req_tg, timeout=4) as resp:
+                if "tgme_page_title" in resp.read().decode("utf-8", errors="ignore"):
+                    hasil["pengecekan_aktif_publik"]["telegram"] = f"DITEMUKAN (https://t.me{u})"
+                    hasil["indikator_investigasi"].append(f"[FOUND] Handle Telegram aktif di https://t.me{u}")
+                else:
+                    hasil["pengecekan_aktif_publik"]["telegram"] = "Tidak terdaftar / Privat"
+        except Exception:
+            hasil["pengecekan_aktif_publik"]["telegram"] = "Gagal memeriksa koneksi"
+
+    # 5. Generator Google Dork Multi-Entitas
+    kelompok = []
+    if v_num:
+        kelompok.append("(" + " OR ".join([f'"{x}"' for x in v_num]) + ")")
+    if v_usr:
+        kelompok.append("(" + " OR ".join([f'"{x}"' for x in v_usr]) + ")")
+    if v_email:
+        kelompok.append("(" + " OR ".join([f'"{x}"' for x in v_email]) + ")")
+
+    if len(kelompok) >= 2:
+        q_silang = " AND ".join(kelompok)
+        hasil["korelasi_silang_dork"].append({
+            "kategori": "Korelasi Silang Multi-Entitas (Gabungan Target)",
+            "query": q_silang,
+            "url_pencarian": f"https://google.com{urllib.parse.quote(q_silang)}"
+        })
+
+    semua_token = [f'"{x}"' for x in (v_num + v_usr + v_email)]
+    gab = " OR ".join(semua_token)
+    dorks = [
+        ("Jejak Paste & Repositori Kode (GitHub/Pastebin)", f"({gab}) (site:pastebin.com OR site:github.com OR site:gitlab.com OR site:https://github.com)"),
+        ("Indeks Publik Medsos & Telegram", f"({gab}) (site:instagram.com OR site:facebook.com OR site:tiktok.com OR site:x.com OR site:t.me)"),
+        ("Jejak Dokumen & Kebocoran Data Publik (PDF/CSV/TXT/SQL)", f"({gab}) (filetype:pdf OR filetype:csv OR filetype:txt OR filetype:xls OR filetype:sql)"),
+        ("Laporan Penipuan / Blacklist Publik", f"({gab}) (penipu OR scam OR penipuan OR rekber OR blacklist)")
+    ]
+    for kat, q in dorks:
+        hasil["korelasi_silang_dork"].append({
+            "kategori": kat,
+            "query": q,
+            "url_pencarian": f"https://google.com{urllib.parse.quote(q)}"
+        })
+    # 6. Generator Kesimpulan Otomatis (Nomor, Username & Email)
+    ringkasan = []
+    if nomor_input:
+        if v_num and len(v_num) > 1:
+            ringkasan.append(f"[NOMOR] Valid & ternormalisasi ({', '.join(v_num)}). Cek tombol Dork untuk rekam jejak publik/scam.")
+        else:
+            ringkasan.append(f"[NOMOR] Format '{nomor_input}' tidak standar internasional (waspada nomor virtual/anomali).")
+    else:
+        ringkasan.append("[NOMOR] Tidak diuji.")
+
+    if target_u:
+        gh_ok = isinstance(hasil["pengecekan_aktif_publik"].get("github"), dict)
+        tg_ok = "DITEMUKAN" in str(hasil["pengecekan_aktif_publik"].get("telegram", ""))
+        if gh_ok or tg_ok:
+            plat = [p for p, ok in [("GitHub", gh_ok), ("Telegram", tg_ok)] if ok]
+            ringkasan.append(f"[USERNAME] Handle '{target_u}' terdeteksi aktif di: {', '.join(plat)}.")
+        else:
+            ringkasan.append(f"[USERNAME] Handle '{target_u}' belum terdeteksi aktif di GitHub/Telegram publik; lanjutkan cek via Dork medsos.")
+    else:
+        ringkasan.append("[USERNAME] Tidak diuji.")
+
+    if email_input and "@" in email_input:
+        is_disp = "YA" in str(hasil["analisis_email"].get("indikasi_email_sementara", ""))
+        grav_ok = isinstance(hasil["pengecekan_aktif_publik"].get("gravatar"), dict)
+        if is_disp:
+            ringkasan.append(f"[EMAIL] WASPADA! '{email_input}' memakai layanan email sementara (Disposable/Temp Mail) — indikasi kuat akun anonim/spam.")
+        else:
+            status_g = "terhubung profil publik Gravatar" if grav_ok else "tidak mengekspos profil Gravatar"
+            ringkasan.append(f"[EMAIL] '{email_input}' menggunakan penyedia reguler (bukan temp mail) dan {status_g}.")
+    else:
+        ringkasan.append("[EMAIL] Tidak diuji.")
+
+    if len(kelompok) >= 2:
+        ringkasan.append("[KORELASI] Multi-entitas aktif — gunakan tombol 'Korelasi Silang Multi-Entitas' di HTML untuk membuktikan irisan langsung.")
+
+    hasil["kesimpulan_otomatis"] = ringkasan
+    return hasil
+
 from report_engine import ekspor_laporan
 
 # 5. MENU UTAMA
@@ -564,8 +751,9 @@ async def main():
     console.print("5. Audit Keamanan Web Pasif (Security Headers) & Cek Data Breach Email/USN")
     console.print("6. Metadata & File Forensics (Ekstrak EXIF Kamera, GPS Geotag & Dokumen PDF)")
     console.print("7. Phone Number OSINT (Validasi E.164, Operator HLR, Zona Waktu & Google Dork)")
+    console.print("8. Unified Identity & Email Footprint Correlation (Nomor, Username & Email)")
 
-    pilihan = input("\nPilih modul (1/2/3/4/5/6/7): ").strip()
+    pilihan = input("\nPilih modul (1/2/3/4/5/6/7/8): ").strip()
     mode_lap = input("Format laporan (1 = Ringkas, 2 = Panjang, 3 = Lengkap Seluruhnya) [default: 3]: ").strip()
     mode_laporan = "ringkas" if mode_lap == "1" else ("panjang" if mode_lap == "2" else "lengkap_full")
     hasil_investigasi = {}
@@ -625,6 +813,12 @@ async def main():
             kode_negara = input("Kode negara default jika tanpa '+' [default: ID]: ").strip().upper() or "ID"
             console.print("[yellow]Menganalisis struktur E.164, operator HLR, zona waktu & menyusun dork publik...[/yellow]")
             hasil_investigasi["phone_number_osint"] = analisis_nomor_telepon(nomor_target, region_default=kode_negara)
+        elif pilihan == "8":
+            nomor_target = input("Masukkan Nomor Telepon (Enter untuk lewati): ").strip()
+            user_target = input("Masukkan Username (Enter untuk lewati): ").strip()
+            email_target = input("Masukkan Alamat Email (Enter untuk lewati): ").strip()
+            console.print("[yellow]Menyusun matriks korelasi nomor, username & email...[/yellow]")
+            hasil_investigasi["korelasi_jejak_digital"] = korelasi_jejak_digital(nomor_target, user_target, email_target)
         else:
 
             console.print("[red]Pilihan tidak valid.[/red]")
