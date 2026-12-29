@@ -793,9 +793,9 @@ def analisis_geoint_suncalc(lat_str="", lon_str="", tanggal_str="", jam_utc_str=
             "file_dianalisis": os.path.basename(path_foto),
             "status_ekstraksi_exif": msg_f,
             "alat_visual_pivot": {
-                "google_lens_upload": "https://https://google.com",
-                "yandex_images_reverse": "https://https://yandex.com",
-                "tineye_reverse": "https://https://tineye.com"
+                "google_lens_upload": "https://google.com",
+                "yandex_images_reverse": "https://yandex.com",
+                "tineye_reverse": "https://tineye.com"
             }
         }
         if lat_f is not None and lon_f is not None:
